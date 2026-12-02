@@ -1,0 +1,50 @@
+name: 同步新表格数据
+
+on:
+  schedule:
+    - cron: '*/30 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-sheet-new
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 拉取五个工作表
+        run: |
+          mkdir -p data/new
+          API='https://script.google.com/macros/s/AKfycbzSR992Q65exrQJqL4H3BfF_SpSO914pHuTCAgYinDCgUruBjlzmLEWp-yEGEfoUcoavg/exec'
+          for i in 1 2 3 4 5; do
+            curl -sS -L --retry 3 --retry-delay 5 --max-time 30 -o "data/new/$i.json" "$API?index=$i&_t=$(date +%s)"
+          done
+
+      - name: 校验数据
+        run: |
+          for i in 1 2 3 4 5; do
+            rows=$(jq 'if (.ok == true and (.rows | type == "array") and (.rows | length > 0)) then (.rows | length) else 0 end' "data/new/$i.json")
+            if [ "$rows" -eq 0 ]; then
+              echo "data/new/$i.json 数据异常，保留上一次的数据"
+              exit 1
+            fi
+            echo "data/new/$i.json 正常，共 $rows 行"
+          done
+
+      - name: 提交变更
+        run: |
+          git config user.name 'sheet-sync-bot'
+          git config user.email 'sheet-sync-bot@users.noreply.github.com'
+          git add data/new
+          if git diff --cached --quiet; then
+            echo '数据无变化，跳过提交'
+          else
+            git commit -m "chore: 同步新表格数据 $(date -u '+%Y-%m-%d %H:%M UTC')"
+            git push
+          fi
